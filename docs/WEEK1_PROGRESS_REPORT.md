@@ -32,25 +32,25 @@ All Week 1 core objectives are complete and verified:
 | 0.2 | Toolchain: g++, cmake, libssl, libsodium, libcurl, nlohmann-json | Done | install line in README; libs are linked from Week 2 |
 | 0.3 | Sample thread-pool echo server builds under CMake | Done | `src/echo_server.cpp`, target `echo_server` |
 | 0.4 | `tests/` folder + script that launches the server and N bot clients | Done | `tests/run_demo.sh N` → `DEMO PASSED: 4 bots, 2 groups` |
-| 1.1 | Fix the blocking-`handle_client` problem; choose and justify a thread model | Done — **option (b)** | `Server::io_loop` (poll) → `ThreadPool`; justification in DESIGN §1 |
+| 1.1 | Fix the blocking-`handle_client` problem; choose and justify a thread model | Done — **option (b)** | `Server::io_loop` (poll) → `ThreadPool`; justification in DESIGN "How the server is put together" |
 | 1.2 | Data structures `Group{id,name,members,history}`, `Session{fd,userId,currentGroup}` | Done | `include/chat/server.h` (`Group`, `Connection`) |
 | 1.3 | Create / join / switch / leave / list groups; broadcast with timestamp, sender ID, group ID | Done | 7 RPCs; `/switch` in CLI; integration tests 1–3 |
 | 1.4 | History in a fixed-size circular buffer (50), sent on join | Done | `RingBuffer<T>`; test "history … oldest dropped" |
 | 1.5 | One `shared_mutex` per group (readers: history; writers: post/join) | Done | `Group::mu`; shared lock in ListGroups, unique in Send/Join/Leave |
-| 1.6 | Written lock-ordering rule (deadlock-prevention deliverable) | Done | `server.h` header comment + DESIGN §5 with proof sketch |
+| 1.6 | Written lock-ordering rule (deadlock-prevention deliverable) | Done | `server.h` header comment + DESIGN "Concurrency and deadlock" with proof sketch |
 | 1.7 | `SIGINT` graceful shutdown; ignore `SIGPIPE` | Done | self-pipe handler; demo log "server shut down cleanly"; test "graceful shutdown" |
-| 1.8 | Thread-model diagram | Done | DESIGN §1 |
+| 1.8 | Thread-model diagram | Done | DESIGN "How the server is put together" |
 | 2.1 | Header exactly per spec (magic 0xC4A7, v2, type, req_id, proc_id, flags, seq, len, payload, MAC) | Done | `protocol.h/.cpp`; test "header layout matches spec offsets" |
 | 2.2 | Serialize field by field, never `memcpy` a struct; `htons/htonl` | Done | `encode_header` / `decode_header` |
 | 2.3 | `recv_exact(fd, buf, n)` | Done | `src/net.cpp`; test with dribbled socketpair writes |
 | 2.4 | Validate before allocating (bad magic / version / `payload_len > 64 KB`) | Done | `decode_header`; tests assert zero allocation on a 4 GB claim |
 | 2.5 | Unit tests: fragmented, truncated, oversized input | Done | `protocol_test` (11 cases) |
 | 2.6 | Wireshark capture showing a message on the wire | Done | `docs/week1_rpc_capture.pcap` (318 packets) + `tools/securechat.lua` dissector; excerpt in §4 |
-| 3a | Interface definition table | Done | `include/chat/rpc.h`, DESIGN §3 |
-| 3b | `Writer`/`Reader` (putU32, putString, putVector + getters) that throw on underrun; shared by both sides | Done | `marshal.h`; `marshal_test` (11 cases); "why not raw pointers" in DESIGN §2 |
+| 3a | Interface definition table | Done | `include/chat/rpc.h`, DESIGN "RPC layer" |
+| 3b | `Writer`/`Reader` (putU32, putString, putVector + getters) that throw on underrun; shared by both sides | Done | `marshal.h`; `marshal_test` (11 cases); "why not raw pointers" in DESIGN "Wire format" |
 | 3c | Client stubs: marshal, fresh `request_id`, block on future/condition variable, receiver thread routes RESPONSE vs PUSH | Done | `ChatClient`, `RpcClient::call` / `receiver_loop` |
 | 3d | Server dispatch table `proc_id → handler`; unknown proc → ERROR | Done | `Dispatcher<Ctx>`; test returns `UNKNOWN_PROC` |
-| 3e | Timeout (3 s), ≤3 retries, exponential backoff; dedup table keyed by (session, request_id), bounded, TTL → at-most-once; idempotency classification | Done | `RetryPolicy`, `DedupTable`; retry/dedup test + no-dedup control; DESIGN §3 table |
+| 3e | Timeout (3 s), ≤3 retries, exponential backoff; dedup table keyed by (session, request_id), bounded, TTL → at-most-once; idempotency classification | Done | `RetryPolicy`, `DedupTable`; retry/dedup test + no-dedup control; DESIGN "RPC layer" table |
 | 3f | Same RPC library over a Unix domain socket; local vs network latency | Done | `--unix PATH`; latency table §3 |
 | 3g | *Bonus:* gRPC comparison | Not attempted (bonus) | Stretch work; scheduled only if on track at Day 14 (per pacing rules) |
 | DD | Design document v1 → finalized at Checkpoint 1 (all 9 required sections) | Done | `docs/DESIGN.md` |
@@ -118,8 +118,8 @@ packets, for example `[REQUEST SendMessage]`.
 
 ## 5. Design decisions made this week
 
-1. **Thread model (b), poll + pool.** A connected chat client would pin a pool thread forever under the sample's design. DESIGN §1 has the details.
-2. **Lock order: session table → group table → group → leaf locks**, and no socket writes while holding a non-leaf lock. DESIGN §5.
+1. **Thread model (b), poll + pool.** A connected chat client would pin a pool thread forever under the sample's design. DESIGN "How the server is put together" has the details.
+2. **Lock order: session table → group table → group → leaf locks**, and no socket writes while holding a non-leaf lock. DESIGN "Concurrency and deadlock".
 3. **A retry keeps its `request_id` but gets a new `seq_num`.** The server's dedup table can then match the retry, and the Step 4d anti-replay check (seq must strictly increase) will still accept it. We settled this now so Week 2 security doesn't break Week 1 retries.
 4. **Dedup covers every procedure, not just non-idempotent ones.** It costs one map lookup and removes a class of bugs. The idempotency table is still in the design for the report question.
 5. **In-progress state in the dedup table.** A retry that races the original execution is dropped rather than executed a second time.
