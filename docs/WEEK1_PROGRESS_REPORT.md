@@ -3,6 +3,7 @@
 **Project:** Secure Multi-Group Chat Server with RPC, Scheduling, and an AI Assistant
 **Period:** Week 1 (November 16 – November 22, 2026) · Steps 0–3
 **Team:** Khalil Manigaulte Jr. (Student A) · [Partner name] (Student B)
+**Repository:** https://github.com/kdmjr0225123/securechat (private)
 **Checkpoint 1 status:** ✅ **Met.** Multiple clients chat across multiple groups over our custom binary RPC, with retries and at-most-once duplicate suppression. Every check below passes, including under AddressSanitizer and ThreadSanitizer.
 
 ---

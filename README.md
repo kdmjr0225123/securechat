@@ -3,6 +3,8 @@
 A custom binary RPC protocol, a multi-threaded chat server, and (later weeks) a
 security layer, a multilevel scheduler, and a Vertex AI group assistant.
 
+Repo: https://github.com/kdmjr0225123/securechat (private)
+
 **Status: Checkpoint 1 complete (Steps 0–3).** See
 [`docs/WEEK1_PROGRESS_REPORT.md`](docs/WEEK1_PROGRESS_REPORT.md) and
 [`docs/DESIGN.md`](docs/DESIGN.md).
