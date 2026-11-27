@@ -1,7 +1,7 @@
 # Design Document — Secure Multi-Group Chat Server
 
 **Version 1.1 — finalized at Checkpoint 1 (Nov 22, 2026)**
-Team: Khalil Manigaulte Jr. (Student A — network, RPC, security) · [Partner name] (Student B — server core, scheduling, cache, logging, Vertex AI)
+Team: Khalil Manigaulte Jr. (Student A — network, RPC, security) · Jaden Myers (Student B — server core, scheduling, cache, logging, Vertex AI)
 
 Sections 1–3 and 5 describe code that is built and tested. Sections 4 and 6–8
 are the agreed plans for Weeks 2–3. We fixed them now so the interfaces do not
@@ -230,7 +230,7 @@ measuring chat p95 latency.
 
 ## 9. Task split and 3-week plan
 
-| Week | Student A (KJ) | Student B ([Partner]) | Checkpoint |
+| Week | Student A (KJ) | Student B (Jaden Myers) | Checkpoint |
 |---|---|---|---|
 | 1 (Nov 16–22) | Protocol v2, framing, marshalling, RPC client/server, dedup, retry tests, pcap | Repo/CMake, echo server, poll I/O thread, worker pool, groups/history, lock rule, SIGINT, demo script | **Nov 22: chat over RPC ✅** |
 | 2 (Nov 23–29) | TLS, Argon2id auth, ACLs, HMAC + seq replay, rate limiting, privilege drop, `attacker.cpp` | LRU/TTL cache, log service process, persistence, Q0/Q1 scheduler, flood experiment, mock bot | Nov 29: attack lab passes, bot in mock mode |
