@@ -1,10 +1,10 @@
 # Week 1 Progress Report — Infrastructure, Framing & RPC Layer
 
-**Project:** Secure Multi-Group Chat Server with RPC, Scheduling, and an AI Assistant
-**Period:** Week 1 (November 16 – November 22, 2026) · Steps 0–3
-**Team:** Khalil Manigaulte Jr. (Student A) · Jaden Myers (Student B)
-**Repository:** https://github.com/kdmjr0225123/securechat (private)
-**Checkpoint 1 status:** ✅ **Met.** Multiple clients chat across multiple groups over our custom binary RPC, with retries and at-most-once duplicate suppression. Every check below passes, including under AddressSanitizer and ThreadSanitizer.
+**Project:** Secure Multi-Group Chat Server with RPC, Scheduling, and an AI Assistant\
+**Period:** Week 1 (November 16 – November 22, 2026) · Steps 0–3\
+**Team:** Khalil Manigaulte Jr. (Student A) · Jaden Myers (Student B)\
+**Repository:** https://github.com/kdmjr0225123/securechat (private)\
+**Checkpoint 1 status:** **MET.** Multiple clients chat across multiple groups over our custom binary RPC, with retries and at-most-once duplicate suppression. Every check below passes, including under AddressSanitizer and ThreadSanitizer.
 
 ---
 
@@ -28,32 +28,32 @@ All Week 1 core objectives are complete and verified:
 
 | # | Week 1 objective | Status | Evidence |
 |---|---|---|---|
-| 0.1 | Private Git repo; `.gitignore` excludes `*.json` keys, `.env`, `certs/*.key`, `build/`; README explains why | ✅ | `.gitignore`, `README.md` § "Why these files are git-ignored" |
-| 0.2 | Toolchain: g++, cmake, libssl, libsodium, libcurl, nlohmann-json | ✅ | install line in README; libs are linked from Week 2 |
-| 0.3 | Sample thread-pool echo server builds under CMake | ✅ | `src/echo_server.cpp`, target `echo_server` |
-| 0.4 | `tests/` folder + script that launches the server and N bot clients | ✅ | `tests/run_demo.sh N` → `DEMO PASSED: 4 bots, 2 groups` |
-| 1.1 | Fix the blocking-`handle_client` problem; choose and justify a thread model | ✅ **option (b)** | `Server::io_loop` (poll) → `ThreadPool`; justification in DESIGN §1 |
-| 1.2 | Data structures `Group{id,name,members,history}`, `Session{fd,userId,currentGroup}` | ✅ | `include/chat/server.h` (`Group`, `Connection`) |
-| 1.3 | Create / join / switch / leave / list groups; broadcast with timestamp, sender ID, group ID | ✅ | 7 RPCs; `/switch` in CLI; integration tests 1–3 |
-| 1.4 | History in a fixed-size circular buffer (50), sent on join | ✅ | `RingBuffer<T>`; test "history … oldest dropped" |
-| 1.5 | One `shared_mutex` per group (readers: history; writers: post/join) | ✅ | `Group::mu`; shared lock in ListGroups, unique in Send/Join/Leave |
-| 1.6 | Written lock-ordering rule (deadlock-prevention deliverable) | ✅ | `server.h` header comment + DESIGN §5 with proof sketch |
-| 1.7 | `SIGINT` graceful shutdown; ignore `SIGPIPE` | ✅ | self-pipe handler; demo log "server shut down cleanly"; test "graceful shutdown" |
-| 1.8 | Thread-model diagram | ✅ | DESIGN §1 |
-| 2.1 | Header exactly per spec (magic 0xC4A7, v2, type, req_id, proc_id, flags, seq, len, payload, MAC) | ✅ | `protocol.h/.cpp`; test "header layout matches spec offsets" |
-| 2.2 | Serialize field by field, never `memcpy` a struct; `htons/htonl` | ✅ | `encode_header` / `decode_header` |
-| 2.3 | `recv_exact(fd, buf, n)` | ✅ | `src/net.cpp`; test with dribbled socketpair writes |
-| 2.4 | Validate before allocating (bad magic / version / `payload_len > 64 KB`) | ✅ | `decode_header`; tests assert zero allocation on a 4 GB claim |
-| 2.5 | Unit tests: fragmented, truncated, oversized input | ✅ | `protocol_test` (11 cases) |
-| 2.6 | Wireshark capture showing a message on the wire | ✅ | `docs/week1_rpc_capture.pcap` (318 packets) + `tools/securechat.lua` dissector; excerpt in §4 |
-| 3a | Interface definition table | ✅ | `include/chat/rpc.h`, DESIGN §3 |
-| 3b | `Writer`/`Reader` (putU32, putString, putVector + getters) that throw on underrun; shared by both sides | ✅ | `marshal.h`; `marshal_test` (11 cases); "why not raw pointers" in DESIGN §2 |
-| 3c | Client stubs: marshal, fresh `request_id`, block on future/condition variable, receiver thread routes RESPONSE vs PUSH | ✅ | `ChatClient`, `RpcClient::call` / `receiver_loop` |
-| 3d | Server dispatch table `proc_id → handler`; unknown proc → ERROR | ✅ | `Dispatcher<Ctx>`; test returns `UNKNOWN_PROC` |
-| 3e | Timeout (3 s), ≤3 retries, exponential backoff; dedup table keyed by (session, request_id), bounded, TTL → at-most-once; idempotency classification | ✅ | `RetryPolicy`, `DedupTable`; retry/dedup test + no-dedup control; DESIGN §3 table |
-| 3f | Same RPC library over a Unix domain socket; local vs network latency | ✅ | `--unix PATH`; latency table §3 |
-| 3g | *Bonus:* gRPC comparison | ⏸ not attempted | Stretch work; scheduled only if on track at Day 14 (per pacing rules) |
-| DD | Design document v1 → finalized at Checkpoint 1 (all 9 required sections) | ✅ | `docs/DESIGN.md` |
+| 0.1 | Private Git repo; `.gitignore` excludes `*.json` keys, `.env`, `certs/*.key`, `build/`; README explains why | Done | `.gitignore`, `README.md` § "Why these files are git-ignored" |
+| 0.2 | Toolchain: g++, cmake, libssl, libsodium, libcurl, nlohmann-json | Done | install line in README; libs are linked from Week 2 |
+| 0.3 | Sample thread-pool echo server builds under CMake | Done | `src/echo_server.cpp`, target `echo_server` |
+| 0.4 | `tests/` folder + script that launches the server and N bot clients | Done | `tests/run_demo.sh N` → `DEMO PASSED: 4 bots, 2 groups` |
+| 1.1 | Fix the blocking-`handle_client` problem; choose and justify a thread model | Done — **option (b)** | `Server::io_loop` (poll) → `ThreadPool`; justification in DESIGN §1 |
+| 1.2 | Data structures `Group{id,name,members,history}`, `Session{fd,userId,currentGroup}` | Done | `include/chat/server.h` (`Group`, `Connection`) |
+| 1.3 | Create / join / switch / leave / list groups; broadcast with timestamp, sender ID, group ID | Done | 7 RPCs; `/switch` in CLI; integration tests 1–3 |
+| 1.4 | History in a fixed-size circular buffer (50), sent on join | Done | `RingBuffer<T>`; test "history … oldest dropped" |
+| 1.5 | One `shared_mutex` per group (readers: history; writers: post/join) | Done | `Group::mu`; shared lock in ListGroups, unique in Send/Join/Leave |
+| 1.6 | Written lock-ordering rule (deadlock-prevention deliverable) | Done | `server.h` header comment + DESIGN §5 with proof sketch |
+| 1.7 | `SIGINT` graceful shutdown; ignore `SIGPIPE` | Done | self-pipe handler; demo log "server shut down cleanly"; test "graceful shutdown" |
+| 1.8 | Thread-model diagram | Done | DESIGN §1 |
+| 2.1 | Header exactly per spec (magic 0xC4A7, v2, type, req_id, proc_id, flags, seq, len, payload, MAC) | Done | `protocol.h/.cpp`; test "header layout matches spec offsets" |
+| 2.2 | Serialize field by field, never `memcpy` a struct; `htons/htonl` | Done | `encode_header` / `decode_header` |
+| 2.3 | `recv_exact(fd, buf, n)` | Done | `src/net.cpp`; test with dribbled socketpair writes |
+| 2.4 | Validate before allocating (bad magic / version / `payload_len > 64 KB`) | Done | `decode_header`; tests assert zero allocation on a 4 GB claim |
+| 2.5 | Unit tests: fragmented, truncated, oversized input | Done | `protocol_test` (11 cases) |
+| 2.6 | Wireshark capture showing a message on the wire | Done | `docs/week1_rpc_capture.pcap` (318 packets) + `tools/securechat.lua` dissector; excerpt in §4 |
+| 3a | Interface definition table | Done | `include/chat/rpc.h`, DESIGN §3 |
+| 3b | `Writer`/`Reader` (putU32, putString, putVector + getters) that throw on underrun; shared by both sides | Done | `marshal.h`; `marshal_test` (11 cases); "why not raw pointers" in DESIGN §2 |
+| 3c | Client stubs: marshal, fresh `request_id`, block on future/condition variable, receiver thread routes RESPONSE vs PUSH | Done | `ChatClient`, `RpcClient::call` / `receiver_loop` |
+| 3d | Server dispatch table `proc_id → handler`; unknown proc → ERROR | Done | `Dispatcher<Ctx>`; test returns `UNKNOWN_PROC` |
+| 3e | Timeout (3 s), ≤3 retries, exponential backoff; dedup table keyed by (session, request_id), bounded, TTL → at-most-once; idempotency classification | Done | `RetryPolicy`, `DedupTable`; retry/dedup test + no-dedup control; DESIGN §3 table |
+| 3f | Same RPC library over a Unix domain socket; local vs network latency | Done | `--unix PATH`; latency table §3 |
+| 3g | *Bonus:* gRPC comparison | Not attempted (bonus) | Stretch work; scheduled only if on track at Day 14 (per pacing rules) |
+| DD | Design document v1 → finalized at Checkpoint 1 (all 9 required sections) | Done | `docs/DESIGN.md` |
 
 ## 3. Test results
 
