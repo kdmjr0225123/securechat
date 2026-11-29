@@ -20,3 +20,6 @@ users.db
 *.pcap
 *.pcapng
 !docs/*.pcap
+data/
+logs/
+*.sock

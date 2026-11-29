@@ -1,0 +1,30 @@
+attack lab against 127.0.0.1:9666 (TLS, pinned <tmpdir>/certs/server.crt)
+
+  [HELD] 1   oversized payload_len (4 GB claim, memory exhaustion) connection dropped after the 20-byte header; nothing allocated
+  [HELD] 2   truncated / malformed packets (parser crash)         5/5 rejected, truncated frames cleaned up, server alive=yes
+  [HELD] 3   replay of a captured SendMessage                     verbatim=REPLAY_REJECTED, seq-bumped=INTEGRITY, other session=INTEGRITY, copies posted=1
+  [HELD] 4   expired or forged session token                      forged=refused, no-session=refused, expired after 3s=refused
+  [HELD] 5   posting to a group the user is banned from           post=FORBIDDEN, rejoin=FORBIDDEN, bot summary=FORBIDDEN, self-promote=FORBIDDEN
+  [HELD] 6   login brute force                                    5 wrong, then locked (3 refused); correct password during lock: refused; 8 guesses took 0.27s
+  [HELD] 7   (extra) message flood                                10 accepted (burst), 30 RATE_LIMITED; user demoted in scheduler
+  [HELD] 8   (extra) plaintext / unpinned client                  plaintext login answered=no, client without our pinned cert connects=no
+
+ALL DEFENSES HELD: 0 attack(s) not stopped
+
+================ log evidence (written by the separate log_service process) ================
+  1   oversized frame              1 event(s)  e.g. uid=0 ip=127.0.0.1 action=malformed_frame detail=TOO_LARGE; connection dropped
+  2   malformed frames             4 event(s)  e.g. uid=0 ip=127.0.0.1 action=malformed_frame detail=BAD_MAGIC; connection dropped
+  3a  replay (verbatim)            1 event(s)  e.g. uid=1 ip=127.0.0.1 action=replay_rejected detail=proc=SendMessage seq=4 <= last=4
+  3b  replay (tampered/x-session)   2 event(s)  e.g. uid=1 ip=127.0.0.1 action=mac_invalid detail=bad MAC proc=SendMessage seq=104
+  4a  forged token                 2 event(s)  e.g. uid=1 ip=127.0.0.1 action=token_invalid detail=forged/wrong token, proc=ListGroups
+  4b  expired token                1 event(s)  e.g. uid=1 ip=127.0.0.1 action=session_expired detail=proc=ListGroups
+  5   banned user                  4 event(s)  e.g. uid=1 ip=127.0.0.1 action=acl_denied detail=post on group 2 role=banned
+  6a  brute force: failures        5 event(s)  e.g. uid=0 ip=127.0.0.1 action=login_failed detail=user=victim (bad password)
+  6b  brute force: lockout         1 event(s)  e.g. uid=0 ip=127.0.0.1 action=login_lockout detail=user=victim locked for 30s after 5 failures
+  6c  brute force: refused         4 event(s)  e.g. uid=0 ip=127.0.0.1 action=login_locked detail=user=victim locked for 30s more
+  7   flood                       30 event(s)  e.g. uid=1 ip=127.0.0.1 action=rate_limited detail=SendMessage
+  8   plaintext client             2 event(s)  e.g. uid=0 ip=127.0.0.1 action=tls_handshake_failed detail=error:0A00010B:SSL routines::wrong version number
+
+  passwords in log:   0  (must be 0)
+  log dir / file mode: 700 / 600
+  full log: <tmpdir>/logs/chat.log

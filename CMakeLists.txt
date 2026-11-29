@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SecureChat VERSION 0.1 LANGUAGES CXX)
+project(SecureChat VERSION 0.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,8 +13,11 @@ option(ENABLE_ASAN "Build with AddressSanitizer + UBSan" OFF)
 option(ENABLE_TSAN "Build with ThreadSanitizer" OFF)
 
 find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 
-# Hardening flags required by Step 4f; turned on from day 1 so warnings never pile up.
+# Hardening flags (on from day 1 so warnings never pile up).
 add_compile_options(-Wall -Wextra -Wpedantic -fstack-protector-strong)
 if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_compile_definitions(_FORTIFY_SOURCE=2)
@@ -29,18 +32,24 @@ if(ENABLE_TSAN)
   add_link_options(-fsanitize=thread)
 endif()
 
-# ---- core library: protocol, marshalling, RPC, server core ----
+# ---- core library ----
 add_library(chatcore
   src/protocol.cpp
   src/net.cpp
+  src/transport.cpp
+  src/security.cpp
   src/rpc_client.cpp
   src/rpc_server.cpp
   src/chat_client.cpp
+  src/scheduler.cpp
+  src/audit.cpp
+  src/user_store.cpp
+  src/llm.cpp
   src/server.cpp
   src/logger.cpp
 )
 target_include_directories(chatcore PUBLIC include)
-target_link_libraries(chatcore PUBLIC Threads::Threads)
+target_link_libraries(chatcore PUBLIC Threads::Threads OpenSSL::SSL OpenSSL::Crypto PkgConfig::SODIUM)
 
 # ---- executables ----
 add_executable(echo_server src/echo_server.cpp)
@@ -52,19 +61,28 @@ target_link_libraries(chat_server PRIVATE chatcore)
 add_executable(chat_client src/client_main.cpp)
 target_link_libraries(chat_client PRIVATE chatcore)
 
+add_executable(log_service src/log_service.cpp)
+target_link_libraries(log_service PRIVATE chatcore)
+
+add_executable(chat_admin src/chat_admin.cpp)
+target_link_libraries(chat_admin PRIVATE chatcore)
+
 add_executable(frame_dump src/frame_dump.cpp)
 target_link_libraries(frame_dump PRIVATE chatcore)
 
+add_executable(attacker tests/attacker.cpp)
+target_link_libraries(attacker PRIVATE chatcore)
+
+add_executable(sched_bench tests/sched_bench.cpp)
+target_link_libraries(sched_bench PRIVATE chatcore)
+target_compile_definitions(sched_bench PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 # ---- tests ----
 enable_testing()
-add_executable(protocol_test tests/protocol_test.cpp)
-target_link_libraries(protocol_test PRIVATE chatcore)
-add_test(NAME protocol_test COMMAND protocol_test)
-
-add_executable(marshal_test tests/marshal_test.cpp)
-target_link_libraries(marshal_test PRIVATE chatcore)
-add_test(NAME marshal_test COMMAND marshal_test)
-
-add_executable(rpc_integration_test tests/rpc_integration_test.cpp)
-target_link_libraries(rpc_integration_test PRIVATE chatcore)
-add_test(NAME rpc_integration_test COMMAND rpc_integration_test)
+foreach(t protocol_test marshal_test security_test cache_test scheduler_test rpc_integration_test)
+  add_executable(${t} tests/${t}.cpp)
+  target_link_libraries(${t} PRIVATE chatcore)
+  target_compile_definitions(${t} PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}" BINARY_DIR="${CMAKE_BINARY_DIR}")
+  add_test(NAME ${t} COMMAND ${t})
+endforeach()
+set_tests_properties(rpc_integration_test PROPERTIES TIMEOUT 300)
