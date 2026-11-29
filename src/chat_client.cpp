@@ -1,12 +1,14 @@
 #include "chat/chat_client.h"
 
+#include <cstring>
+
 #include "chat/logger.h"
 
 namespace chat {
 
-void ChatClient::connect(const std::string& host, uint16_t port) {
+void ChatClient::connect(const std::string& host, uint16_t port, std::shared_ptr<TlsContext> tls) {
   install_push_router();
-  rpc_.connect(host, port);
+  rpc_.connect(host, port, std::move(tls));
 }
 
 void ChatClient::connect_unix(const std::string& path) {
@@ -21,6 +23,10 @@ void ChatClient::install_push_router() {
       if (f.header.proc_id == rpc::PUSH_NEW_MESSAGE) {
         auto m = rpc::getChatMessage(r);
         if (on_msg_) on_msg_(m);
+      } else if (f.header.proc_id == rpc::PUSH_BOT_PRIVATE) {
+        auto m = rpc::getChatMessage(r);
+        if (on_private_) on_private_(m);
+        else if (on_msg_) on_msg_(m);
       } else if (f.header.proc_id == rpc::PUSH_MEMBER_EVENT) {
         auto e = rpc::getMemberEvent(r);
         if (on_member_) on_member_(e);
@@ -33,15 +39,20 @@ void ChatClient::install_push_router() {
 
 void ChatClient::onMessage(std::function<void(const rpc::ChatMessage&)> f) { on_msg_ = std::move(f); }
 void ChatClient::onMemberEvent(std::function<void(const rpc::MemberEvent&)> f) { on_member_ = std::move(f); }
+void ChatClient::onBotPrivate(std::function<void(const rpc::ChatMessage&)> f) { on_private_ = std::move(f); }
 
-ChatClient::LoginResult ChatClient::login(const std::string& username, const std::string& credential) {
+ChatClient::LoginResult ChatClient::login(const std::string& username, const std::string& password) {
   Writer w;
-  w.putString(username).putString(credential);
+  w.putString(username).putString(password);
   auto res = rpc_.call(rpc::LOGIN, w.bytes());
   Reader r(res);
   LoginResult out;
-  out.token = r.getString(64);
+  std::string tok = r.getString(64);
+  if (tok.size() != sec::TOKEN_BYTES) throw rpc::RpcError(rpc::ErrorCode::BAD_REQUEST, "bad token length");
+  std::memcpy(out.token.data(), tok.data(), sec::TOKEN_BYTES);
   out.user_id = r.getU32();
+  out.ttl_s = r.getU32();
+  rpc_.set_session(out.token);  // from now on: token on every call + MAC on every frame
   return out;
 }
 
@@ -92,6 +103,14 @@ uint64_t ChatClient::askBot(uint32_t group_id, const std::string& prompt) {
   auto res = rpc_.call(rpc::ASK_BOT, w.bytes());
   Reader r(res);
   return r.getU64();
+}
+
+void ChatClient::setRole(uint32_t group_id, const std::string& username, rpc::Role role) {
+  Writer w;
+  w.putU32(group_id).putString(username).putU8(static_cast<uint8_t>(role));
+  auto res = rpc_.call(rpc::SET_ROLE, w.bytes());
+  Reader r(res);
+  (void)r.getU8();
 }
 
 }  // namespace chat

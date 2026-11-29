@@ -1,19 +1,22 @@
-# Secure Multi-Group Chat Server (C++17)
+# SecureChat: Secure Multi-Group Chat Server (C++17)
 
-A custom binary RPC protocol, a multi-threaded chat server, and (later weeks) a
-security layer, a multilevel scheduler, and a Vertex AI group assistant.
+Repo: https://github.com/kdmjr0225123/securechat
 
-Repo: https://github.com/kdmjr0225123/securechat (private)
+A group chat server with a custom binary RPC protocol, TLS, Argon2id logins,
+per-group roles, HMAC-protected frames with replay protection, rate limiting,
+a two-level scheduler, an LRU+TTL cache, a separate unprivileged log service,
+and an AI assistant (mock mode now, Vertex AI in Week 3).
 
-**Status: Checkpoint 1 complete (Steps 0–3).** See
-[`docs/WEEK1_PROGRESS_REPORT.md`](docs/WEEK1_PROGRESS_REPORT.md) and
-[`docs/DESIGN.md`](docs/DESIGN.md).
+**Status: Checkpoint 2 complete (Weeks 1–2).**
+- [`docs/WEEK2_PROGRESS_REPORT.md`](docs/WEEK2_PROGRESS_REPORT.md)
+- [`docs/WEEK1_PROGRESS_REPORT.md`](docs/WEEK1_PROGRESS_REPORT.md)
+- [`docs/DESIGN.md`](docs/DESIGN.md)
 
 ## Build
 
 ```bash
 # Ubuntu / WSL2
-sudo apt install g++ cmake libssl-dev libsodium-dev libcurl4-openssl-dev nlohmann-json3-dev
+sudo apt install g++ cmake pkg-config libssl-dev libsodium-dev libcurl4-openssl-dev nlohmann-json3-dev
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -23,61 +26,78 @@ cmake -S . -B build-asan -DENABLE_ASAN=ON && cmake --build build-asan -j
 cmake -S . -B build-tsan -DENABLE_TSAN=ON && cmake --build build-tsan -j
 ```
 
-(libssl, libsodium, libcurl and nlohmann-json are installed now but first used
-in Weeks 2–3.)
+## First-time setup
+
+```bash
+scripts/gen_cert.sh                           # certs/server.crt (public) + certs/server.key (private, 600)
+./build/chat_admin adduser users.db alice     # prompts for a password (8+ chars), stores an Argon2id hash
+./build/chat_admin adduser users.db bob
+```
 
 ## Run
 
 ```bash
-./build/chat_server --port 9000 --workers 4 [--unix /tmp/chat.sock]
-./build/chat_client --user alice --port 9000          # or --unix /tmp/chat.sock
-./build/echo_server 9100                              # Step 0 sample
+# 1) log service: separate process, owns the log directory (0700) and files (0600)
+./build/log_service --dir logs --socket /tmp/securechat-log.sock &
+
+# 2) chat server (TLS on by default, using certs/server.crt + certs/server.key)
+./build/chat_server --port 9000 --users users.db --data-dir data --log-socket /tmp/securechat-log.sock
+
+# 3) clients (pin the server's certificate)
+./build/chat_client --user alice --port 9000 --ca certs/server.crt
 ```
 
-Client commands: `/list`, `/create <name>`, `/join <id>`, `/switch <id>`,
-`/leave <id>`, `/quit`; any other line is sent to the current group.
-`Ctrl-C` on the server performs a graceful shutdown.
+Client commands:
+- `/list`, `/create <name>`, `/join <id>`, `/switch <id>`, `/leave <id>`, `/quit`
+- `/role <user> <banned|muted|member|moderator|owner>`
+- `@bot <question>` asks the assistant; the answer is posted to the group.
+- `/summarize` sends a summary of the group only to you.
+- Any other line is sent to the current group.
 
-Fault-injection flags (tests/demo only): `--test-drop-proc 5 --test-drop-count 1`
-drops the first SendMessage reply after it executes; `--no-dedup` turns off
-duplicate suppression to show the double-post bug.
+The password comes from `$CHAT_PASSWORD`, or is prompted with echo off.
+
+**Privilege separation.**
+- If either process starts as root, it drops to `--run-as` (default `nobody` for the chat server) right after it binds its sockets and reads the TLS key.
+- In a real deployment the log service runs as its own user, for example `sudo -u securechat-log ./build/log_service --socket-mode 0660`.
+- The chat server's account is in the socket's group. It can send log events but has no write access to the log files.
+
+**Useful flags.**
+- `--sched single` runs the one-FIFO baseline for comparison.
+- `--mock-delay 200:800` sets the mock bot's delay.
+- `--no-tls` runs plaintext, only for the before/after packet capture.
+- Fault injection: `--test-drop-proc 5 --test-drop-count 1`.
 
 ## Test
 
 ```bash
-cd build && ctest --output-on-failure    # protocol, marshalling, end-to-end RPC
-cd .. && tests/run_demo.sh 4             # server + 4 scripted bots in 2 groups
-./build/frame_dump                       # annotated wire bytes of one request
+cd build && ctest --output-on-failure      # 6 suites: protocol, marshal, security, cache, scheduler, integration
+cd .. && tests/run_attack_lab.sh           # attacks against a live server, plus the log evidence for each
+tests/run_demo.sh 4                        # log service + server + 4 scripted bots over TLS
+./build/sched_bench && python3 tools/plot_sched.py   # flood experiment -> docs/bench/
 ```
 
-Wireshark: load `tools/securechat.lua` as a plugin, open
-`docs/week1_rpc_capture.pcap`.
+To decode the packet captures in Wireshark, load `tools/securechat.lua`:
+- `docs/week1_rpc_capture.pcap`: plaintext, before TLS.
+- `docs/week2_tls_capture.pcap`: TLS 1.3, after.
 
 ## Layout
 
 ```
-include/chat/   protocol.h  marshal.h  net.h  rpc.h  rpc_client.h  rpc_server.h
-                chat_client.h  server.h  thread_pool.h  ring_buffer.h  logger.h
-src/            protocol, sockets, RPC client/server, chat server, CLI, echo
-tests/          protocol_test, marshal_test, rpc_integration_test, run_demo.sh
-tools/          securechat.lua (Wireshark dissector)
-docs/           DESIGN.md, WEEK1_PROGRESS_REPORT.md, week1_rpc_capture.pcap
+include/chat/  protocol marshal net transport security rpc rpc_client rpc_server chat_client
+               server scheduler cache rate_limit audit user_store llm thread_pool ring_buffer logger
+src/           implementations + chat_server, chat_client, log_service, chat_admin, echo_server, frame_dump
+tests/         unit + integration suites, attacker.cpp, sched_bench.cpp, run_demo.sh, run_attack_lab.sh
+scripts/       gen_cert.sh
+tools/         securechat.lua (Wireshark), plot_sched.py
+docs/          DESIGN.md, weekly reports (md + pdf), captures, bench/, attack_lab_output.txt
 ```
 
 ## Why these files are git-ignored
 
-`.gitignore` excludes `*.json`, `.env*`, `certs/*.key`, `certs/*.pem`, and
-`build/`. They exist for different reasons:
+`.gitignore` excludes the following:
 
-- **`*.json` / `.env`** — Step 7 uses a Google Cloud service account. Its JSON
-  key is a long-lived bearer credential: anyone who gets it can call Vertex AI
-  on our project's bill, and git history is forever (deleting the file in a
-  later commit does not remove it from history, and pushed repos get scraped
-  for keys within minutes). We prefer `gcloud auth application-default login`
-  so no key file exists at all; if one must exist it lives **outside** the repo
-  with mode `0600`, loaded through `GOOGLE_APPLICATION_CREDENTIALS`.
-- **`certs/*.key`** — the TLS private key (Step 4c). If it leaks, anyone can
-  impersonate the server or decrypt captured traffic. Each machine generates
-  its own with `openssl req`.
-- **`build/`** — generated output; machine-specific and large.
-- **`users.db`** — the password-hash database (Step 4a); test data stays local.
+- **`*.json` and `.env`**: Step 7 uses a Google Cloud service account. Its JSON key is a long-lived credential. Git history is permanent, and pushed repos get scanned for keys within minutes. We use `gcloud auth application-default login`, so no key file exists. If one ever must exist, it lives outside the repo with mode `0600`.
+- **`certs/*.key`**: the TLS private key. Anyone who has it can impersonate the server. Every machine generates its own with `scripts/gen_cert.sh`.
+- **`users.db`**: password hashes. These are salted Argon2id, but still not for publishing.
+- **`data/` and `logs/`**: runtime state and audit logs.
+- **`build*/`**: generated output.

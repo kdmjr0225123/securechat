@@ -1,62 +1,60 @@
-# SecureChat — Design
+# SecureChat: Design
 
-Khalil Manigaulte Jr. & Jaden Myers · v1.1, Nov 22, 2026\
+Khalil Manigaulte Jr. & Jaden Myers · v2.0, Nov 29, 2026\
 Repo: github.com/kdmjr0225123/securechat
 
 SecureChat is a group chat server written in C++17. Clients talk to it over
-our own binary RPC protocol. This document covers what is running today: the
-transport, the RPC layer and the server core. It also covers the decisions we
-have already made for security, caching, scheduling and the AI assistant, so
-the interfaces stay stable while we build those parts.
+our own binary RPC protocol inside TLS. This version covers everything built
+through Week 2: the transport, the RPC layer, the security layer, caching,
+the separate log service, the two-level scheduler, and the assistant in mock
+mode. The live Vertex AI client (Week 3) plugs in behind an interface that
+already exists.
 
 ## How the server is put together
 
 ```
-                ┌──────────────────── chat_server ─────────────────────┐
- chat_client ─TCP─▶ I/O thread ──▶ work queue ──▶ worker pool (4)      │
- (stubs +   ◀──────  poll() on       complete      dedup → handler     │──▶ pushes to
-  receiver)     │    all sockets,    frames        → reply             │    members
- local tools ─UDS─▶  parses frames,  (FIFO now,                        │
-                │    self-pipe       two-level later)                  │
-                │ shared state: users → groups → one group             │
-                │               (members, last 50 messages)            │
-                └──────────────────────────────────────────────────────┘
- later: separate log process over the same RPC (Unix socket);
-        Vertex AI calls on their own small thread pool
+                ┌──────────────────────────── chat_server ─────────────────────────────┐
+ chat_client ─TLS─▶ accept ─▶ handshake threads (2) ─▶ I/O thread: poll() all sockets  │
+ (stubs +   ◀──────           TLS handshake, 5 s cap    parse frames, then in arrival  │
+  receiver)     │                                       order: verify MAC, check seq   │
+                │                                              │                       │
+                │                    ┌─────────────────────────┴──────────┐            │
+                │                    ▼                                    │            │
+                │   Q0: 4 workers, shortest-job-first + aging      AskBot handler      │
+                │   token check → dedup → handler → reply          submits ─▶ Q1: 2 workers, FCFS,
+                │        │                                                 max 32 → BUSY
+                │        ▼                                                 mock LLM → push answer
+                │   users → groups → one group (members, roles, ring buffer) ← LRU+TTL caches
+                └──────┬────────────────────────────────────────────────────────────────┘
+                       │ LogEvent RPCs over a Unix socket (same framing + RPC library)
+                       ▼
+                log_service (separate process, own user): logs/ 0700, chat.log 0600, rotation
 ```
-
-The sample code from class gave each connection one pool task that read once
-and closed. That doesn't work for chat, because clients stay connected and an
-idle reader would hold a pool thread forever. So one thread owns all the
-sockets: it calls `poll()`, reads whatever bytes are ready, and only hands a
-frame to the pool once the whole frame has arrived. Workers never read from
-sockets. They run one request, write the reply, and move on. With this split,
-idle users cost nothing, and every unit of work is short enough to schedule
-properly later.
 
 | Thread | How many | Job |
 |---|---|---|
-| I/O | 1 | accept, read, frame parsing, enqueue; owns the connection map |
-| Worker | 4 (configurable) | run one RPC, update shared state, send reply and pushes |
-| Client receiver | 1 per client | match replies to waiting calls by request id; hand pushes to the UI |
+| I/O | 1 | accept; read; parse; MAC and sequence checks; hand frames to Q0 |
+| Handshake | 2 | TLS handshakes, so a slow or silent client never stalls the I/O thread |
+| Q0 worker | 4 | token check, dedup, run the RPC, send the reply and pushes |
+| Q1 worker | 2 | bot answers and summaries (slow, LLM-bound) |
+| Audit sender | 1 | ships queued log events to the log service; never blocks callers |
+| Client receiver | 1 per client | verify each server frame, then route replies or pushes |
 
-A few smaller choices:
+Two choices carry over from Week 1:
 
-- Connections are reference-counted. The fd is closed only when the last
-  reference drops, so a worker can never write into a recycled fd number.
-- Ctrl-C writes one byte to a pipe that `poll()` is watching. The I/O loop
-  exits, the pool drains, and sockets close.
-- `SIGPIPE` is ignored, and every send uses `MSG_NOSIGNAL`, so a client that
-  disappears can't kill the server.
-- Workers get a 5 s send timeout, so a client that stops reading only stalls
-  its own reply.
+- **The I/O thread is the only reader.** Workers never read from sockets, so idle users cost nothing.
+- **Connections are reference-counted.** Sockets close only when the last reference drops.
+
+New this week:
+
+- **Each connection wraps a `Transport`**, which is either plain or TLS.
+- **Sockets are non-blocking after the handshake.** An OpenSSL connection can't be used by two threads at once, and we have one reader and many writers. So every `SSL_read`/`SSL_write` runs under a per-connection lock. A writer that would block releases the lock while it waits in `poll()`.
+- **Accepted sockets set `TCP_NODELAY`.** Without it, a push queued behind an unacknowledged one waited about 40 ms for the peer's delayed ACK. The flood benchmark exposed this as a 43 ms p95 in the baseline. With the fix, p95 is 1.7 ms.
 
 ## Wire format
 
-Every message is a 20-byte header plus a payload, plus a 32-byte MAC once
-integrity checking is on. All integers are big-endian, and each field is
-written individually. We never copy a struct onto the wire, because padding
-and byte order aren't portable.
+Every message is a 20-byte header plus a payload, plus a 32-byte MAC once a
+session exists. All integers are big-endian and written field by field.
 
 | Bytes | Field | Notes |
 |---|---|---|
@@ -64,182 +62,206 @@ and byte order aren't portable.
 | 2 | version | 2 |
 | 3 | type | 1 request · 2 response · 3 push · 4 error |
 | 4–7 | request id | chosen by the client; a retry reuses it |
-| 8–9 | procedure | which RPC; pushes use 100+ |
+| 8–9 | procedure | which RPC; pushes use 100+; log service uses 200+ |
 | 10–11 | flags | bit 0 encrypted, bit 1 MAC present; other bits rejected |
-| 12–15 | sequence | per connection, goes up on every send (retries included) |
-| 16–19 | payload length | max 64 KB |
+| 12–15 | sequence | per connection and direction; strictly increasing |
+| 16–19 | payload length | max 64 KB, checked before anything is allocated |
+| 20… | payload | after login: 32-byte session token, then the arguments |
+| +32 | MAC | HMAC-SHA256 over header + payload, under the session key |
 
-TCP doesn't preserve message boundaries. Each connection therefore keeps a
-small buffer. Bytes are appended as they arrive, and a frame comes out only
-once all of it is present. A single read can produce half a frame or three of
-them.
-
-The header is checked field by field as it arrives: magic, version, type,
-flags, and then length. Anything wrong closes the connection before we
-allocate space for a body. Someone who sends "payload is 4 GB" gets
-disconnected after 20 bytes.
-
-Payloads use length-prefixed strings and lists. The decoder enforces a cap on
-every field and rejects trailing bytes. A truncated payload throws, and the
-client gets a `BAD_REQUEST` error back, rather than the server reading past
-the buffer.
+Framing is unchanged from Week 1. Each connection buffers bytes until a whole
+frame has arrived. A bad magic, version, type, flags or length closes the
+connection after at most 20 bytes.
 
 ## RPC layer
 
-| # | Call | Sends | Returns | Safe to repeat? |
-|---|---|---|---|---|
-| 1 | Login | username, credential | session token, user id | No |
-| 2 | ListGroups | — | id, name, member count per group | Yes |
-| 3 | CreateGroup | name | group id | No (second try fails, id is lost) |
-| 4 | JoinGroup | group id | recent history | Yes |
-| 5 | SendMessage | group id, text | message id, timestamp | **No (posts twice)** |
-| 6 | LeaveGroup | group id | status | Effect yes, reply no |
-| 7 | AskBot | group id, prompt | message id (answer arrives as a push) | No (costs API quota) |
+| # | Call | Sends | Returns | Safe to repeat? | Permission needed |
+|---|---|---|---|---|---|
+| 1 | Login | username, password | token, user id, TTL | No | none |
+| 2 | ListGroups | — | groups with member counts | Yes | session |
+| 3 | CreateGroup | name | group id (caller becomes owner) | No | session |
+| 4 | JoinGroup | group id | recent history | Yes | READ |
+| 5 | SendMessage | group id, text | message id, timestamp | **No** | WRITE |
+| 6 | LeaveGroup | group id | status | Effect yes, reply no | mediated, no bit needed |
+| 7 | AskBot | group id, prompt | message id; answer arrives as a push | No | READ+WRITE; `/summarize`: READ |
+| 8 | SetRole | group id, user, role | status | Yes | KICK; promoting needs ADMIN |
 
-On the client, each call is an ordinary C++ function, for example
-`client.sendMessage(g, "hi")`. Underneath, it encodes the arguments, assigns a
-request id, sends, and waits on a condition variable. A background receiver
-thread wakes it when the matching reply arrives. Pushes (other people's
-messages, joins and leaves) go to callbacks instead.
+**Retries and duplicates are unchanged.**
 
-**Retries.** Each attempt waits 3 s. After a timeout we back off 100, 200 and
-then 400 ms (plus random jitter) and resend, up to 3 times.
+- A call waits 3 s, then retries up to 3 times with backoff (100, 200, then 400 ms, plus jitter).
+- A retry keeps its request id and gets a new sequence number.
+- The server's duplicate table is keyed by (connection, request id). It holds 4,096 entries with a 60 s TTL and replays the saved reply instead of running the handler again.
 
-**Lost replies.** If the server ran `SendMessage` but the reply never arrived,
-a plain retry posts the message twice. To prevent that, the server remembers
-recent results, keyed by connection and request id. A repeat of a finished
-request gets the saved reply, and the handler doesn't run again. A repeat
-that arrives while the original is still running is ignored. The table holds
-4,096 entries, expires them after 60 s, and is cleared when the connection
-closes. We apply it to every call, not just the unsafe ones. It costs one
-lookup, and nobody has to remember to opt in.
+That retry design was settled in Week 1 for exactly this week. The replay check rejects any sequence number that isn't higher than the last one, yet a legitimate retry still passes, because it carries a new number with the old id.
 
-A retry keeps its request id but takes a new sequence number. The server
-needs the same id to spot the duplicate. The replay check we add next week
-rejects any sequence number that isn't higher than the last one, so a resend
-with the old number would be refused.
+## Security
 
-We tested this by making the server drop the first `SendMessage` reply. With
-dedup on, the client retried once, the handler ran once, and history had one
-message. With dedup off, the handler ran twice and history had two.
+**TLS.** The server uses OpenSSL with a self-signed certificate.
 
-The server also listens on a Unix domain socket, using the same code. The log
-service will use it, and it gave us the local vs. network latency numbers in
-the progress report.
+- `scripts/gen_cert.sh` creates it with subject names for `localhost` and `127.0.0.1`.
+- The client trusts only that one certificate (pinning): no system CAs, and verification is never turned off. It also checks that the certificate matches the host or IP it dialed.
+- The demo negotiates TLS 1.3 with AES-256-GCM.
+- In the Week 1 capture, the chat text is readable 40 times. In the Week 2 capture of the same demo, it appears 0 times.
 
-## Concurrency and deadlock
+**Accounts.** `users.db` stores `name:hash`, where each hash is Argon2id from libsodium's `crypto_pwhash_str` with a random salt. Salts mean two users with the same password get different hashes, so one precomputed table can't crack every account at once.
 
-Shared state has three levels: the user table, the group table, and each
-group (its member list and a 50-message circular history). Each level has its
-own `shared_mutex`, so readers like ListGroups and history fetches don't block
-each other.
+- The server refuses to start if the file is group- or world-writable.
+- A verify costs about 50 ms at libsodium's interactive setting.
+- An unknown username still pays for a dummy verify, so response time doesn't reveal which names exist.
+- The wrong-password and unknown-user errors are identical.
 
-**Locking rule:** users → groups → one group → small leaf locks (a
-connection's write lock, the dedup table, the logger).
+**Sessions.** A successful login returns 32 random bytes from `randombytes_buf`, valid for 1 hour.
 
-- Locks are only taken in that order.
-- We never hold two group locks. If that's ever needed, lower id first.
-- Nothing is acquired while holding a leaf lock.
-- We never write to a socket while holding a user, group-table or group lock.
-  Handlers copy the recipient list, unlock, then send.
+- Every later call carries the token. The server compares it in constant time (`sodium_memcmp`) and checks expiry before any handler runs.
+- An expired session can log in again on the same connection.
 
-Why this can't deadlock: a deadlock needs a cycle of threads, each waiting on
-a lock another one holds. Since everyone acquires in the same order, nobody
-ever waits on a lock that comes earlier than one they hold, so a cycle can't
-close. Keeping network writes outside the locks also means one slow client
-can't freeze a whole group. ThreadSanitizer, which also flags lock-order
-inversions, reports nothing on our test suite.
+**Integrity and replay.** Both sides derive a MAC key from the token with `crypto_kdf`. From then on, every frame in both directions is sealed with HMAC-SHA256 over the header and payload.
 
-One race needed care: a client joining a group at the same moment it
-disconnects. Join records the group on the connection first, then adds the
-member, after checking under the group lock that the connection isn't
-closing. Disconnect marks the connection closing first, then removes it from
-every recorded group. Either cleanup sees the join, or the join backs out.
+- The I/O thread checks the MAC first and the sequence number second. Checking the MAC first means a forged frame can't push the counter forward.
+- These checks have to run on the I/O thread. Workers run requests in parallel, so a worker might see message 6 before message 5 and wrongly reject 5 as a replay.
+- Three bad MACs on one connection close it.
+- The client applies the same checks to everything the server sends.
 
-## Security plan
-
-Today's traffic is plaintext. Our packet capture shows chat text in the
-clear, and that capture is our before picture.
-
-| What we protect | Attack | Defense | How we'll show it |
-|---|---|---|---|
-| Server memory | huge length field | header check before allocating (**done**) | attacker script + existing test |
-| Parser | truncated / garbage frames | strict parser and decoder (**done**) | attacker script + unit tests |
-| Passwords | stolen user file, guessing | Argon2id hashes (libsodium); lockout + per-IP limit | brute-force run in attack script |
-| Sessions | forged or expired token | 32 random bytes, 1 h expiry, constant-time compare | replay old token |
-| Message integrity | replaying a captured send | HMAC-SHA256 per session + increasing sequence | resend recorded packet |
-| Group privacy | banned user posting | role bitmask checked in every handler | post as banned user |
-| Confidentiality | sniffing | TLS (OpenSSL), client pins our cert | capture before/after |
-| Availability | flooding | token bucket, 5 msg/s per user, burst 10 | flood script |
-| Logs | injected newlines, leaked secrets | sanitize user text (**done**); never log tokens | grep the logs |
-
-**Permissions:** each group maps users to a role. Each role is a bitmask over
-read, write, invite, kick and admin:
+**Permissions.** Each group maps user ids to roles, and each role is a bitmask:
 
 | Role | Permissions |
 |---|---|
-| Owner | all |
+| Owner | all (read, write, invite, kick, admin) |
 | Moderator | everything but admin |
 | Member | read + write |
 | Muted | read |
 | Banned | nothing |
 
-**Privileges:** the server drops root right after binding if it ever starts as
-root. Logs go to a separate process running as another user, which owns a
-`0700` log directory.
+- **One `authorize()` function checks every group operation.** It runs under the group's lock, so the check and the action can't race.
+- **Roles belong to the user, not the connection,** so a ban survives reconnects and restarts.
+- **Banning someone also removes them from the group immediately.**
+- **The design is an access-control list attached to each group.** It is more flexible than Unix permission bits, which only distinguish owner, group and others. It isn't a capability system, because nothing the client holds grants rights.
 
-## Caching and storage plan
+**Rate limits.**
 
-- **Group history:** already in place as a 50-message ring buffer per group,
-  under the group's lock.
-- **Hot-group cache:** LRU with a 30 s TTL, sized for 64 groups, invalidated
-  when someone posts. It gets its own lock, treated as a leaf, and tracks
-  hits, misses and evictions.
-- **Bot answer cache:** same structure, keyed by a hash of the prompt plus the
-  group, 256 entries, 10 min TTL.
-- **Persistence:** on shutdown, history is written to disk with owner-only
-  permissions and reloaded on start.
+- **Messages and bot questions:** one token bucket per user (5 per second, bursts of 10). Going over returns `RATE_LIMITED` and demotes that user in the scheduler for 5 s.
+- **Failed logins:** per IP address, a bucket of 10 refilling at 1 every 5 s. Per account, 5 straight failures lock it for 30 s, and during the lock even the right password is refused. Both checks run before the server spends CPU on Argon2id.
 
-## Scheduling plan
+**Privileges and hardening.**
+
+- If started as root, the server binds its port and reads its TLS key, then hands its data directory to the `--run-as` user and drops to it for good (`setgroups`, `setgid`, `setuid`, then verifying that `setuid(0)` now fails).
+- The process `umask` is 077.
+- The build uses `-fstack-protector-strong`, `_FORTIFY_SOURCE=2`, `-Wall -Wextra -Wpedantic` (zero warnings), and AddressSanitizer and ThreadSanitizer builds.
+
+| What we protect | Attack | Defense | Evidence (attack lab) |
+|---|---|---|---|
+| Server memory | 4 GB length field | header check before allocating | dropped after 20 bytes; `malformed_frame TOO_LARGE` |
+| Parser | garbage, truncated, bad version/type/flags, garbage args | strict parser, bounded decoder | 5/5 rejected, server alive; `malformed_frame BAD_*` |
+| Message integrity | replaying a captured send | sequence check + HMAC | verbatim → `replay_rejected`; edited or other session → `mac_invalid`; 1 copy posted |
+| Sessions | forged or expired token | constant-time compare, TTL | `token_invalid`, `session_expired` |
+| Group privacy | banned user posting, rejoining, summarizing, self-promoting | `authorize()` everywhere | all FORBIDDEN; `acl_denied` |
+| Accounts | password guessing | Argon2id, lockout, per-IP bucket | 5 failures → locked, right password refused; `login_lockout` |
+| Availability | message flood | per-user bucket + scheduler demotion | 10 accepted, 30 limited; `rate_limited` |
+| Confidentiality | sniffing, fake server | TLS 1.3 + pinned cert | plaintext refused; unpinned client refuses us |
+| Logs | injected newlines, leaked secrets | sanitize twice; never log passwords or tokens | 0 passwords in logs; forged line test |
+
+## Concurrency and deadlock
+
+**Lock order:** users → groups → one group → leaf locks. The leaf locks are:
+
+- a connection's session state, its write lock, and its TLS lock
+- the duplicate table, both caches, the rate limiters and lockout table
+- the audit queue, the scheduler, the user store, and the logger
+
+**Rules:**
+
+- Locks are only taken in that order.
+- We never hold two group locks.
+- We never take one leaf lock while holding another.
+- We never write to a socket while holding a user, group-table or group lock.
+
+Week 2 added several leaf locks. Two places needed care to keep the "never nest leaves" rule:
+
+- `Connection::send` copies the session key under the state lock and releases it before taking the write lock.
+- `authorize()` reads the requester's identity the same way.
+
+**Why this can't deadlock.** A deadlock needs a cycle of threads, each waiting on a lock another one holds. Everyone acquires in the same order, so nobody ever waits on a lock earlier than one they hold, and no cycle can close. ThreadSanitizer, including its lock-order-inversion detector, reports nothing across all six suites.
+
+**Join vs. disconnect race.** A client joining a group at the moment it disconnects was handled as in Week 1:
+
+- Join records the group on the connection first, then checks under the group lock that the connection isn't closing.
+- Disconnect marks the connection closing first, then removes it from every recorded group.
+
+## Caching and storage
+
+- **History:** a 50-message ring buffer per group, under the group's lock.
+- **History cache:** an LRU+TTL cache of each group's serialized history: 64 groups, 30 s TTL.
+  - Entries are `unique_ptr`s in a recency list, with a hash index, so every operation is O(1).
+  - The cache is invalidated on every post, under the same group lock, so a join never sees stale history.
+  - It tracks hits, misses, evictions, expirations and invalidations.
+- **Bot answer cache:** same structure, 256 entries, 10 min TTL.
+  - The key is a hash of the group, the scope, and the normalized prompt, so the same question asked twice is answered once.
+  - A summary's key includes the latest message id, so new messages produce a new summary.
+- **Persistence:** on shutdown the server writes groups, roles, history and user ids to `state.bin`. It writes a `0600` temp file, calls `fsync`, then `rename`s it over the old file, so a crash mid-save can't leave a half-written file. It reloads on start; bans survive restarts.
+
+## Logging
+
+- **The log service is its own process,** usually under its own user. The chat server can't open log files. It sends `LogEvent(time, user, ip, action, detail)` calls over a Unix socket, using the same framing, RPC library and duplicate table as chat.
+- **Sending never blocks.** Events go through a bounded queue and a background sender. If the log service is down, events fall back to stderr and the sender reconnects every second.
+- **Files:**
+  - The service creates `logs/` as `0700` and `chat.log` as `0600`, appending with `write(2)`.
+  - It rotates at a size limit, keeping N old files and deleting older ones; tested at 4 KB with 3 kept.
+  - `LogRead` returns the last N lines.
+- **`fsync` is a trade-off:**
+  - Per event (`--fsync`), nothing is lost in a crash, but every event waits for the disk.
+  - The default syncs on rotation and shutdown, so a power loss can lose the last few seconds of events, but logging never slows the server down.
+- **Hygiene:**
+  - Passwords and tokens are never passed to the logger.
+  - User text has newlines and control characters replaced on both sides of the socket, so a username can't start a fake log line.
+
+## Scheduling
 
 ```
- incoming request ──┬──▶ fast queue: login, list, join, send, leave ──▶ 4 threads
-                    │      shortest-estimated-first; anything waiting > 200 ms jumps ahead;
-                    │      users over their rate limit go to the back
-                    └──▶ slow queue: bot questions, summaries ──▶ 2 threads
-                           first-come first-served, max 32; full → "busy" error
+ frame ─▶ Q0 (interactive), 4 threads ─────────────────────────────────────────────────────────
+           shortest estimated job first (cost = running average of measured time per call type)
+           anything waiting > 100 ms runs next (aging)
+           users over their rate limit sort last for 5 s (penalty)
+ AskBot ─▶ Q1 (LLM), 2 threads: first come first served, at most 32 waiting or running; full → BUSY
 ```
 
-Chat requests are short and run to completion. Shortest-first therefore gives
-the lowest average wait, and the 200 ms boost covers its starvation problem.
-Bot calls take seconds, so they get their own threads and can never hold up
-chat. We'll check this by flooding the bot and measuring chat latency against
-a single shared queue.
+**Why shortest-first instead of round robin.** Chat requests are short and run to completion, so round robin's time slicing buys nothing. Shortest-first gives the lowest average wait. Login, at about 50 ms of Argon2id, is the one expensive call, and it naturally sorts behind cheap ones. Aging covers shortest-first's weakness, starvation. In a unit test, a long job under a sustained stream of shorter work:
 
-## AI assistant plan
+- ran after 30 ms with aging (the threshold);
+- waited 415 ms without it, until the stream stopped.
 
-- **Auth:** `gcloud` application-default credentials, so no key file sits on
-  disk. The service account only has the Vertex AI User role. Model and
-  region come from config.
-- **Timeouts:** 5 s to connect, 20 s total.
-- **Retries:** on 429 and 5xx only, with backoff and jitter. Never on auth
-  errors.
-- **Rate limit:** a global limiter on outbound calls keeps us inside quota.
-- **Cost:** a budget alert set from day one, 512-token answers, and the answer
-  cache. A `--mock-llm` mode backs all tests and benchmarks, plus one small
-  live run.
-- **Safety:** only summarize groups the requester can read, and send one
-  group's messages at a time. Chat text goes in a clearly marked block as
-  data, not instructions. Replies are length-capped and stripped of control
-  characters. No usernames or IPs leave the server. If the API is down, the
-  bot says so and chat keeps working.
+**Flood experiment** (`tests/sched_bench.cpp`). Eight chat clients send about 40 messages a second each, then 6 clients flood `@bot`. The mock answers in 200–400 ms.
+
+| Scheduler | Chat p95 before flood | Chat p95 during flood | p99 during | BUSY replies |
+|---|---|---|---|---|
+| Separate queues (Q0 / Q1) | 1.7 ms | **0.74 ms** | 0.87 ms | 6,548 |
+| One shared queue | 1.1 ms | **296 ms** | 332 ms | 0 |
+
+With one queue, chat requests wait behind 300 ms bot calls. With separate queues, chat never notices, and the bounded Q1 pushes back with BUSY instead of growing without limit.
+
+## AI assistant
+
+- **What's built.**
+  - `@bot` and `/summarize` are AskBot calls. The handler checks permissions, rate-limits, reserves a message id, and replies immediately. The answer comes later as a push.
+  - Answers are posted to the group from user "bot" (id 0). A summary goes only to the person who asked.
+  - A cache hit answers instantly.
+  - Mock mode returns canned answers after a random delay, and all tests and benchmarks use it.
+- **Safety that's already in place.**
+  - The bot acts with the asker's permissions; summarizing needs READ.
+  - Only that group's history is sent, newest first, capped at 4,000 characters.
+  - History goes inside a `<chat_history>` block labeled as data.
+  - Output is treated as untrusted: capped at 1,000 characters, control characters stripped.
+  - If the backend fails, the bot says it's unavailable and chat continues.
+- **Week 3.**
+  - A Vertex AI client behind the same `LlmBackend` interface: libcurl + nlohmann/json, 5 s connect / 20 s total timeouts.
+  - Retries only on 429 and 5xx, with backoff and jitter.
+  - The access token refreshed under a `shared_mutex`, and a global outbound rate limiter.
+  - Application-default credentials, so no key file sits on disk.
+  - A budget alert, and prompt-injection tests.
 
 ## Who's doing what
 
 | Week | KJ (network, RPC, security) | Jaden (server core, scheduling, storage, AI) |
 |---|---|---|
-| Nov 16–22 | protocol, framing, RPC client/server, dedup, retry tests, capture | build setup, I/O thread + pool, groups and history, locking rule, shutdown, demo script |
-| Nov 23–29 | TLS, password auth, permissions, HMAC + replay check, rate limits, attack script | caches, log process, persistence, two-queue scheduler, flood test, mock bot |
+| Nov 16–22 | protocol, framing, RPC, dedup, retry tests, capture | build, I/O thread + pool, groups, history, lock rule, shutdown, demo |
+| Nov 23–29 | TLS, Argon2id auth, sessions, permissions, HMAC + replay check, rate limits, privilege drop, attack lab | LRU+TTL cache, log service, persistence, two-level scheduler, flood experiment, mock bot |
 | Nov 30–Dec 4 | fault injection, sanitizer pass, TLS/RPC benchmarks | live Vertex AI, prompt-injection tests, scheduler/cache benchmarks |
-
-Both of us: this document, benchmarks, demo rehearsal.

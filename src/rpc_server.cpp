@@ -15,6 +15,10 @@ const char* to_string(ErrorCode c) {
     case ErrorCode::NOT_IMPLEMENTED: return "NOT_IMPLEMENTED";
     case ErrorCode::BUSY: return "BUSY";
     case ErrorCode::INTERNAL: return "INTERNAL";
+    case ErrorCode::FORBIDDEN: return "FORBIDDEN";
+    case ErrorCode::RATE_LIMITED: return "RATE_LIMITED";
+    case ErrorCode::REPLAY_REJECTED: return "REPLAY_REJECTED";
+    case ErrorCode::INTEGRITY: return "INTEGRITY";
     case ErrorCode::TIMEOUT: return "TIMEOUT";
     case ErrorCode::CONNECTION_LOST: return "CONNECTION_LOST";
   }
@@ -29,10 +33,33 @@ const char* proc_name(uint16_t p) {
     case SEND_MESSAGE: return "SendMessage";
     case LEAVE_GROUP: return "LeaveGroup";
     case ASK_BOT: return "AskBot";
+    case SET_ROLE: return "SetRole";
+    case PUSH_BOT_PRIVATE: return "Push:BotPrivate";
+    case LOG_EVENT: return "LogEvent";
+    case LOG_READ: return "LogRead";
+    case LOG_ROTATE: return "LogRotate";
     case PUSH_NEW_MESSAGE: return "Push:NewMessage";
     case PUSH_MEMBER_EVENT: return "Push:MemberEvent";
   }
   return "Unknown";
+}
+const char* role_name(Role r) {
+  switch (r) {
+    case Role::BANNED: return "banned";
+    case Role::MUTED: return "muted";
+    case Role::MEMBER: return "member";
+    case Role::MODERATOR: return "moderator";
+    case Role::OWNER: return "owner";
+  }
+  return "?";
+}
+bool parse_role(const std::string& s, Role& out) {
+  for (Role r : {Role::BANNED, Role::MUTED, Role::MEMBER, Role::MODERATOR, Role::OWNER})
+    if (s == role_name(r)) {
+      out = r;
+      return true;
+    }
+  return false;
 }
 }  // namespace rpc
 
