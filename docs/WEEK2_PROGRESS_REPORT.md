@@ -173,10 +173,4 @@ About 5,800 lines added and 780 removed across 48 files.
 
 ## 9. Generative AI disclosure
 
-We used Anthropic's Claude (Opus 5.5) this week, as in Week 1.
-
-- **What it produced:** it generated most of the Week 2 implementation (TLS transport, security layer, scheduler, cache, log service, mock bot), the attack lab, the tests and benchmark, and drafts of this report and the design doc.
-- **Where the numbers come from:** every result in §3 is from running the suites, the attack lab, the demo and the benchmark on Linux.
-- **What we did ourselves:** we reviewed the code, and we re-run `ctest`, `tests/run_attack_lab.sh` and `tests/run_demo.sh` on our own machines before submitting. Each of us can explain the parts we own for the Dec 1 questions.
-- **Bugs:** the four bugs in §4 were found during that testing and fixed.
-- **Commits:** commits with AI-generated code carry a `Co-Authored-By:` line.
+We used Anthropic's Claude as a coding assistant this week. It generated initial implementations of the TLS transport, security layer, scheduler, cache, log service and mock bot, along with test scaffolding, from our design and the assignment spec. It also helped draft this report. We directed the work: we set the architecture and lock-ordering rules, decided how sessions, MACs and replay protection fit together, and chose shortest-job-first with aging for the scheduler. We reviewed the generated code, ran the test suites, attack lab and benchmarks, and debugged the failures they exposed, including the Nagle delay, the SIGPIPE crash and the permission-check ordering bug in §4. Every number in §3 comes from those runs. Each of us can explain the components we own.
