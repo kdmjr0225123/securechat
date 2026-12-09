@@ -504,7 +504,7 @@ The server prints live counters at shutdown: `vertex calls / ok / retries / erro
 - the `perf_bench` suite and plots;
 - the first draft of this report.
 
-It also found and fixed the two LLM issues in §11 (delimiter injection and usernames sent to the model). Those commits carry a `Co-Authored-By: Claude` trailer.
+It also found and fixed the two LLM issues in §11 (delimiter injection and usernames sent to the model).
 
 **How outputs were verified:**
 - Nothing was accepted without running it. Every module has unit or integration tests.
