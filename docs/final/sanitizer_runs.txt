@@ -1,0 +1,18 @@
+Sanitizer runs (2026-12-09, Ubuntu 24.04, gcc 13)
+
+ctest under AddressSanitizer+UBSan (build-asan): 8/8 suites passed
+ctest under ThreadSanitizer (build-tsan): 8/8 suites passed
+
+ThreadSanitizer warnings per binary:
+  protocol_test: 0
+  marshal_test: 0
+  security_test: 0
+  cache_test: 0
+  scheduler_test: 0
+  rpc_integration_test: 0
+  vertex_test: 0
+  bot_test --clients 50 --seconds 6: 0 (operations           : 5411 (872 ops/s))
+
+AddressSanitizer/LeakSanitizer/UBSan reports:
+  all suites: 0
+  bot_test --clients 50 --seconds 6: 0 (operations           : 6348 (1042 ops/s))

@@ -1,0 +1,11 @@
+bot_test: 50 clients, 6 groups, 10.2 s
+  operations           : 31522 (3105 ops/s)
+  messages acknowledged: 17320; send latency p50 3.47 ms, p95 30.05 ms, p99 99.10 ms, max 437 ms
+  faults injected      : 639 reconnects, 64 mid-frame RST kills, 25 dropped replies, 162 bot asks (mock timeout 400 ms)
+  retried sends seen   : 25; server dedup hits: 25
+  delivery             : 0 missing, 0 duplicated (observer saw 17321 distinct texts)
+  SendMessage handler executions: 17321 (distinct messages incl. probe+killed=17321)
+  bot queue            : 70 done, 1021 BUSY
+  errors by code       : BUSY=1021
+  connections left open: 0; server alive after faults: yes
+BOT_TEST PASSED

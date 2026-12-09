@@ -89,3 +89,10 @@ foreach(t protocol_test marshal_test security_test cache_test scheduler_test rpc
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 set_tests_properties(rpc_integration_test PROPERTIES TIMEOUT 300)
+
+# Step 8: random-traffic harness with fault injection (short run in ctest)
+add_executable(bot_test tests/bot_test.cpp)
+target_link_libraries(bot_test PRIVATE chatcore)
+target_compile_definitions(bot_test PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_test(NAME bot_test COMMAND bot_test --clients 20 --seconds 3)
+set_tests_properties(bot_test PROPERTIES TIMEOUT 120)
