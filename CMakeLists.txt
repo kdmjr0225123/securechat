@@ -90,6 +90,11 @@ foreach(t protocol_test marshal_test security_test cache_test scheduler_test rpc
 endforeach()
 set_tests_properties(rpc_integration_test PROPERTIES TIMEOUT 300)
 
+# Step 9: performance benchmarks (not a ctest: run by hand, writes docs/bench/final)
+add_executable(perf_bench tests/perf_bench.cpp)
+target_link_libraries(perf_bench PRIVATE chatcore)
+target_compile_definitions(perf_bench PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 # Step 8: random-traffic harness with fault injection (short run in ctest)
 add_executable(bot_test tests/bot_test.cpp)
 target_link_libraries(bot_test PRIVATE chatcore)

@@ -1,0 +1,55 @@
+perf_bench: 2 CPU cores, results in docs/bench/final/
+
+1. Throughput vs Q0 worker threads (16 closed-loop clients, TLS, 4 s x 3 reps, interleaved)
+   threads   median msgs/s  (min - max)       p50 ms   p95 ms   p99 ms
+   1            61330    ( 41793 -  61622)      0.22     0.55     1.07
+   2            51596    ( 44289 -  62197)      0.29     0.56     0.76
+   4            46545    ( 42115 -  52121)      0.32     0.62     0.82
+   8            43645    ( 39518 -  48427)      0.35     0.64     0.82
+
+2. RPC latency per procedure (one client, TLS + HMAC, loopback)
+   procedure          n     p50 us    p95 us    p99 us
+   ListGroups        2000        78       107       133
+   SendMessage       2000        77        97       126
+   JoinGroup         2000        90       115       141
+   Leave+Join        1000       151       187       264
+   CreateGroup        500        78       101       124
+   AskBot (cache hit)   500        99       132       150
+   Login (Argon2id)    25     61663     68640     77883
+
+3. Local vs network RPC (2700 timed calls per row, transports interleaved in 9 rounds)
+   transport            procedure      p50 us   p95 us   p99 us
+   Unix socket (+MAC)   ListGroups         59       83      106
+   Unix socket (+MAC)   SendMessage        61       84      109
+   TCP plain (+MAC)     ListGroups         58       84      110
+   TCP plain (+MAC)     SendMessage        60       84      106
+   TCP + TLS (+MAC)     ListGroups         71       99      124
+   TCP + TLS (+MAC)     SendMessage        71      102      128
+
+4. TLS and MAC overhead
+   (median of 3 alternating runs; TLS on runs: 49634 47159 51154, off: 60669 66644 54010)
+   throughput, 8 clients:  TLS on 49634 msgs/s (p50 0.15 ms)   TLS off 60669 msgs/s (p50 0.12 ms)
+   HMAC-SHA256 on a   64-byte payload: seal 1011 ns, verify 1020 ns (verified 1)
+   HMAC-SHA256 on a  512-byte payload: seal 2849 ns, verify 2135 ns (verified 1)
+   HMAC-SHA256 on a 4096-byte payload: seal 11970 ns, verify 11503 ns (verified 1)
+
+5a. History cache vs capacity (100 groups, Zipf s=1.1 joins, 1 post per 10 joins)
+   capacity   hits  misses  evictions  invalidations  hit rate  join mean us
+   4           992    3008       2605            400    24.8%         81
+   16         2162    1838       1423            400    54.0%         95
+   32         2749    1251        820            400    68.7%         88
+   64         3284     716        253            400    82.1%         91
+   128        3510     490          0            400    87.8%         93
+
+5b. Bot answer cache (200 questions drawn Zipf s=1.0 from 30 prompts; mock 200-400 ms)
+   hits 171, misses 29, hit rate 85.5%
+   answer latency: hit p50 0.14 ms, miss p50 304 ms => 51.7 s of waiting saved over 200 asks
+
+6. Scheduler wait time by queue (8 chat clients ~40 msg/s each, 4 s; flood = 6 clients spamming @bot)
+   scheduler   flood  Q0 wait p50/p95/p99 us   Q1 wait p50/p95 ms  Q1 done/BUSY  chat RTT p95 ms
+   multilevel  no         35 /     111 /     202        0.0 /     0.0       0 /     0       0.46
+   multilevel  yes        26 /      91 /     148     1598.0 /  3192.7      26 /  4406       0.41
+   single      no         37 /     117 /     324        0.0 /     0.0       0 /     0       0.63
+   single      yes    243376 /  360629 /  380723      168.1 /   300.7      79 /     0     360.98
+
+perf_bench done

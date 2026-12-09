@@ -1,0 +1,11 @@
+measurement,value,unit
+throughput_tls_on,49634.5,msgs/s
+throughput_tls_off,60669.5,msgs/s
+p50_tls_on,0.149859,ms
+p50_tls_off,0.123922,ms
+hmac_seal_64B,1011.1,ns
+hmac_verify_64B,1020.05,ns
+hmac_seal_512B,2848.84,ns
+hmac_verify_512B,2134.63,ns
+hmac_seal_4096B,11970,ns
+hmac_verify_4096B,11502.7,ns

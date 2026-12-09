@@ -1,0 +1,7 @@
+transport,procedure,n,p50_us,p95_us,p99_us,mean_us
+Unix socket (+MAC),ListGroups,2700,59.414,82.627,105.685,63.3937
+Unix socket (+MAC),SendMessage,2700,61.386,84.49,108.756,64.3237
+TCP plain (+MAC),ListGroups,2700,58.403,83.578,110.078,63.6212
+TCP plain (+MAC),SendMessage,2700,59.546,83.957,106.188,64.5724
+TCP + TLS (+MAC),ListGroups,2700,70.93,98.503,124.134,75.7333
+TCP + TLS (+MAC),SendMessage,2700,71.363,102.413,127.986,77.6406
