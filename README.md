@@ -5,12 +5,13 @@ Repo: https://github.com/kdmjr0225123/securechat
 A group chat server with a custom binary RPC protocol, TLS, Argon2id logins,
 per-group roles, HMAC-protected frames with replay protection, rate limiting,
 a two-level scheduler, an LRU+TTL cache, a separate unprivileged log service,
-and an AI assistant (mock mode now, Vertex AI in Week 3).
+and an AI assistant (mock backend for tests, libcurl Vertex AI client for live mode).
 
-**Status: Checkpoint 2 complete (Weeks 1–2).**
+**Status: final delivery (Dec 9, 2026).**
+- [`docs/FINAL_REPORT.md`](docs/FINAL_REPORT.md) / `docs/Final_Report.pdf`: results, benchmarks, AI disclosure
+- [`docs/DESIGN.md`](docs/DESIGN.md) (v3.0)
 - [`docs/WEEK2_PROGRESS_REPORT.md`](docs/WEEK2_PROGRESS_REPORT.md)
 - [`docs/WEEK1_PROGRESS_REPORT.md`](docs/WEEK1_PROGRESS_REPORT.md)
-- [`docs/DESIGN.md`](docs/DESIGN.md)
 
 ## Build
 
@@ -65,15 +66,25 @@ The password comes from `$CHAT_PASSWORD`, or is prompted with echo off.
 - `--sched single` runs the one-FIFO baseline for comparison.
 - `--mock-delay 200:800` sets the mock bot's delay.
 - `--no-tls` runs plaintext, only for the before/after packet capture.
-- Fault injection: `--test-drop-proc 5 --test-drop-count 1`.
+- Fault injection: `--test-drop-proc 5 --test-drop-count 1`; `--mock-timeout 300` makes slow mock replies fail like an upstream timeout.
+
+**Live Vertex AI.** Mock mode is the default. For live mode:
+```bash
+gcloud auth application-default login        # or run on a GCP VM with a service account attached
+export VERTEX_PROJECT=... VERTEX_LOCATION=... VERTEX_MODEL=...   # instructor's project, region, model
+./build/chat_server ... --llm vertex          # or: scripts/live_vertex_smoke.sh (one small run)
+```
+Set a budget alert on the project first. No key file is needed, and `*.json` keys are git-ignored.
 
 ## Test
 
 ```bash
-cd build && ctest --output-on-failure      # 6 suites: protocol, marshal, security, cache, scheduler, integration
+cd build && ctest --output-on-failure      # 7 suites (85 cases) + bot_test fault-injection harness
 cd .. && tests/run_attack_lab.sh           # attacks against a live server, plus the log evidence for each
 tests/run_demo.sh 4                        # log service + server + 4 scripted bots over TLS
 ./build/sched_bench && python3 tools/plot_sched.py   # flood experiment -> docs/bench/
+./build/bot_test --clients 50 --seconds 10           # 50 random clients + faults; checks exactly-once delivery
+./build/perf_bench && python3 tools/plot_final.py    # Step 9 benchmarks -> docs/bench/final/
 ```
 
 To decode the packet captures in Wireshark, load `tools/securechat.lua`:

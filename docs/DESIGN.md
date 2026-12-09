@@ -1,34 +1,41 @@
 # SecureChat: Design
 
-Khalil Manigaulte Jr. & Jaden Myers · v2.0, Nov 29, 2026\
+Khalil Manigaulte Jr. & Jaden Myers · v3.0 (final), Dec 9, 2026\
 Repo: github.com/kdmjr0225123/securechat
 
 SecureChat is a group chat server written in C++17. Clients talk to it over
 our own binary RPC protocol inside TLS. This version covers everything built
-through Week 2: the transport, the RPC layer, the security layer, caching,
-the separate log service, the two-level scheduler, and the assistant in mock
-mode. The live Vertex AI client (Week 3) plugs in behind an interface that
-already exists.
+through the final delivery: the transport, the RPC layer, the security layer,
+caching, the separate log service, the two-level scheduler, and the assistant
+with both a mock backend and a libcurl Vertex AI client. Measurements and test
+results are in `docs/FINAL_REPORT.md`.
 
 ## How the server is put together
 
 ```
-                ┌──────────────────────────── chat_server ─────────────────────────────┐
- chat_client ─TLS─▶ accept ─▶ handshake threads (2) ─▶ I/O thread: poll() all sockets  │
- (stubs +   ◀──────           TLS handshake, 5 s cap    parse frames, then in arrival  │
-  receiver)     │                                       order: verify MAC, check seq   │
-                │                                              │                       │
-                │                    ┌─────────────────────────┴──────────┐            │
-                │                    ▼                                    │            │
-                │   Q0: 4 workers, shortest-job-first + aging      AskBot handler      │
-                │   token check → dedup → handler → reply          submits ─▶ Q1: 2 workers, FCFS,
-                │        │                                                 max 32 → BUSY
-                │        ▼                                                 mock LLM → push answer
-                │   users → groups → one group (members, roles, ring buffer) ← LRU+TTL caches
-                └──────┬────────────────────────────────────────────────────────────────┘
-                       │ LogEvent RPCs over a Unix socket (same framing + RPC library)
-                       ▼
-                log_service (separate process, own user): logs/ 0700, chat.log 0600, rotation
+ chat_client (stubs + receiver thread)
+      │  TLS 1.3, pinned cert; every frame HMAC-SHA256 + sequence number
+      ▼
+ ┌─────────────────────────────────── chat_server ───────────────────────────────────┐
+ │  accept ─> TLS handshake threads (2, 5 s cap)                                     │
+ │              │                                                                    │
+ │              ▼                                                                    │
+ │  I/O thread: poll() over all sockets; parse frames; in arrival order:             │
+ │              verify MAC, then check seq (replay)                                  │
+ │              │                                                                    │
+ │              ▼                                                                    │
+ │  Q0: 4 workers, shortest-job-first + aging + rate-limit penalty                   │
+ │      token check ─> dedup table ─> handler (authorize()) ─> reply / pushes        │
+ │              │ AskBot                                                             │
+ │              ▼                                                                    │
+ │  Q1: 2 workers, FCFS, max 32 (full ─> BUSY) ─> LlmBackend: mock | Vertex AI       │
+ │                                                                                   │
+ │  shared state (lock order): sessions ─> group table ─> one group ─> leaf locks    │
+ │  caches: history LRU+TTL, bot answers LRU+TTL                                     │
+ └──────────────┬────────────────────────────────────────────────────────────────────┘
+                │ LogEvent RPCs over a Unix socket (same framing + RPC library)
+                ▼
+ log_service (separate process, own user): logs/ 0700, chat.log 0600, rotation
 ```
 
 | Thread | How many | Job |
@@ -217,11 +224,11 @@ Week 2 added several leaf locks. Two places needed care to keep the "never nest 
 ## Scheduling
 
 ```
- frame ─▶ Q0 (interactive), 4 threads ─────────────────────────────────────────────────────────
+ frame ─> Q0 (interactive), 4 threads ─────────────────────────────────────────────────────────
            shortest estimated job first (cost = running average of measured time per call type)
            anything waiting > 100 ms runs next (aging)
            users over their rate limit sort last for 5 s (penalty)
- AskBot ─▶ Q1 (LLM), 2 threads: first come first served, at most 32 waiting or running; full → BUSY
+ AskBot ─> Q1 (LLM), 2 threads: first come first served, at most 32 waiting or running; full → BUSY
 ```
 
 **Why shortest-first instead of round robin.** Chat requests are short and run to completion, so round robin's time slicing buys nothing. Shortest-first gives the lowest average wait. Login, at about 50 ms of Argon2id, is the one expensive call, and it naturally sorts behind cheap ones. Aging covers shortest-first's weakness, starvation. In a unit test, a long job under a sustained stream of shorter work:
@@ -248,20 +255,27 @@ With one queue, chat requests wait behind 300 ms bot calls. With separate queues
 - **Safety that's already in place.**
   - The bot acts with the asker's permissions; summarizing needs READ.
   - Only that group's history is sent, newest first, capped at 4,000 characters.
-  - History goes inside a `<chat_history>` block labeled as data.
+  - Senders appear as pseudonyms ("User A", "User B"), never usernames, ids or IPs.
+  - History goes inside a `<chat_history>` block labeled as data; literal
+    `<chat_history>` tags inside messages are rewritten so they can't close the block.
   - Output is treated as untrusted: capped at 1,000 characters, control characters stripped.
   - If the backend fails, the bot says it's unavailable and chat continues.
-- **Week 3.**
-  - A Vertex AI client behind the same `LlmBackend` interface: libcurl + nlohmann/json, 5 s connect / 20 s total timeouts.
-  - Retries only on 429 and 5xx, with backoff and jitter.
-  - The access token refreshed under a `shared_mutex`, and a global outbound rate limiter.
-  - Application-default credentials, so no key file sits on disk.
-  - A budget alert, and prompt-injection tests.
+- **Vertex AI client (`src/vertex.cpp`, `--llm vertex`).**
+  - REST `generateContent` with libcurl + nlohmann/json; `systemInstruction` separate from the user part.
+  - 5 s connect / 20 s total timeouts; retries only on 429, 5xx and transport errors
+    (backoff 250 ms × 2^n, capped at 4 s, plus jitter, max 3 retries); no retry on other 4xx.
+  - `TokenManager`: a refresher thread replaces the access token under a `shared_mutex`;
+    a 401 forces a refresh. Credentials come from a VM service account, gcloud ADC, or `VERTEX_ACCESS_TOKEN`.
+  - A global outbound token bucket (2/s, burst 5) keeps the whole server within quota.
+  - Project, region and model come from flags or `VERTEX_*` variables, never code.
+  - Cost controls: `maxOutputTokens` 512, the 4,000-character context budget, the answer cache, a bounded Q1,
+    and a budget alert on the project.
+  - Tested against a scripted HTTP server (`tests/vertex_test.cpp`), including prompt injection.
 
 ## Who's doing what
 
-| Week | KJ (network, RPC, security) | Jaden (server core, scheduling, storage, AI) |
+| Week | Khalil (network, RPC, security) | Jaden (server core, scheduling, storage, AI) |
 |---|---|---|
 | Nov 16–22 | protocol, framing, RPC, dedup, retry tests, capture | build, I/O thread + pool, groups, history, lock rule, shutdown, demo |
 | Nov 23–29 | TLS, Argon2id auth, sessions, permissions, HMAC + replay check, rate limits, privilege drop, attack lab | LRU+TTL cache, log service, persistence, two-level scheduler, flood experiment, mock bot |
-| Nov 30–Dec 4 | fault injection, sanitizer pass, TLS/RPC benchmarks | live Vertex AI, prompt-injection tests, scheduler/cache benchmarks |
+| Nov 30–Dec 9 | fault-injection harness (`bot_test`), sanitizer pass, benchmark suite (`perf_bench`), Vertex AI client and LLM security tests, final report | demo (Dec 1) |
