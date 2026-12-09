@@ -165,4 +165,4 @@ the design document from the assignment specification. The numbers in §3
 come from building and running the suites (Release, ASan, TSan) and the demo
 on Linux. We reviewed the code and re-ran `ctest` and `tests/run_demo.sh` on
 our own machines before submitting. One bug was found and fixed during
-testing: a teardown-order use-after-free in the stress test's push inboxes. Commits containing AI-generated code carry a `Co-Authored-By:` line.
+testing: a teardown-order use-after-free in the stress test's push inboxes.
