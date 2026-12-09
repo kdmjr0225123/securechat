@@ -31,7 +31,10 @@ void usage() {
       "  --users FILE  --data-dir DIR  --log-socket PATH  --run-as USER\n"
       "  --session-ttl S  --msg-rate R --msg-burst B  --lockout N --lockout-secs S\n"
       "  --sched multilevel|single  --q0 N --q1 N --q1-cap N --aging-ms MS\n"
-      "  --mock-delay MIN:MAX(ms)  --history N  --no-dedup  --debug\n"
+      "  --mock-delay MIN:MAX(ms)  --mock-timeout MS  --history N  --no-dedup  --debug\n"
+      "  --llm mock|vertex  --vertex-project P --vertex-location L --vertex-model M\n"
+      "     (or env VERTEX_PROJECT / VERTEX_LOCATION / VERTEX_MODEL; credentials from\n"
+      "      VERTEX_ACCESS_TOKEN, the GCE metadata server, or gcloud ADC)\n"
       "  --test-drop-proc ID --test-drop-count N\n";
 }
 
@@ -98,8 +101,13 @@ int main(int argc, char** argv) {
       auto colon = v.find(':');
       cfg.mock_delay_min_ms = std::stoi(v.substr(0, colon));
       cfg.mock_delay_max_ms = colon == std::string::npos ? cfg.mock_delay_min_ms : std::stoi(v.substr(colon + 1));
-    } else if (a == "--mock-llm") { /* default in Week 2; live Vertex AI arrives in Week 3 */
-    } else if (a == "--history") cfg.history_len = std::stoul(next());
+    } else if (a == "--mock-llm") cfg.llm_backend = "mock";
+    else if (a == "--llm") cfg.llm_backend = next();
+    else if (a == "--vertex-project") cfg.vertex.project = next();
+    else if (a == "--vertex-location") cfg.vertex.location = next();
+    else if (a == "--vertex-model") cfg.vertex.model = next();
+    else if (a == "--mock-timeout") cfg.mock_timeout_ms = std::stoi(next());
+    else if (a == "--history") cfg.history_len = std::stoul(next());
     else if (a == "--no-dedup") cfg.enable_dedup = false;
     else if (a == "--test-drop-proc") cfg.test_drop_proc = static_cast<uint16_t>(std::stoi(next()));
     else if (a == "--test-drop-count") cfg.test_drop_count = std::stoi(next());

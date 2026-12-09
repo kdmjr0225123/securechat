@@ -47,6 +47,7 @@
 #include "chat/thread_pool.h"
 #include "chat/transport.h"
 #include "chat/user_store.h"
+#include "chat/vertex.h"
 
 namespace chat {
 
@@ -71,7 +72,10 @@ struct ServerConfig {
 
   // scheduling + bot
   SchedConfig sched;
+  std::string llm_backend = "mock";  // "mock" (default, tests/benchmarks) | "vertex" (live)
+  VertexConfig vertex;               // live mode: project/location/model from flags or env
   int mock_delay_min_ms = 200, mock_delay_max_ms = 800;
+  int mock_timeout_ms = 0;           // >0: mock replies slower than this fail like a timeout
   size_t summarize_char_budget = 4000;
 
   // caches
@@ -148,6 +152,7 @@ class Server {
   CacheStats history_cache_stats() const { return history_cache_.stats(); }
   CacheStats bot_cache_stats() const { return bot_cache_.stats(); }
   AuditLog& audit() { return *audit_; }
+  LlmBackend& llm() { return *llm_; }
   std::string stats_report() const;
 
  private:
@@ -207,6 +212,7 @@ class Server {
   DedupTable dedup_;
   std::atomic<int> drop_remaining_;
   std::unique_ptr<AuditLog> audit_;
+  std::shared_ptr<TokenManager> vertex_tokens_;  // live mode only
   std::unique_ptr<LlmBackend> llm_;
   UserStore users_;
 

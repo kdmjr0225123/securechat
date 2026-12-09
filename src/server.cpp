@@ -123,8 +123,16 @@ Server::Server(ServerConfig cfg)
       bot_cache_(cfg_.bot_cache_cap, std::chrono::milliseconds(cfg_.bot_cache_ttl_ms)) {
   sec::init();
   audit_ = std::make_unique<AuditLog>(cfg_.log_socket);
-  llm_ = make_mock_llm(std::chrono::milliseconds(cfg_.mock_delay_min_ms),
-                       std::chrono::milliseconds(cfg_.mock_delay_max_ms));
+  if (cfg_.llm_backend == "vertex") {
+    vertex_config_from_env(cfg_.vertex);
+    vertex_tokens_ = std::make_shared<TokenManager>(TokenManager::default_fetcher(),
+                                                    std::chrono::seconds(cfg_.vertex.token_refresh_s));
+    llm_ = std::make_unique<VertexClient>(cfg_.vertex, vertex_tokens_);
+  } else {
+    llm_ = make_mock_llm(std::chrono::milliseconds(cfg_.mock_delay_min_ms),
+                         std::chrono::milliseconds(cfg_.mock_delay_max_ms),
+                         std::chrono::milliseconds(cfg_.mock_timeout_ms));
+  }
   register_handlers();
 }
 
@@ -141,6 +149,10 @@ void Server::start() {
   port_ = net::local_port(listen_fd_);
   if (!cfg_.unix_path.empty()) unix_fd_ = net::listen_unix(cfg_.unix_path);
   if (::pipe2(wake_pipe_, O_CLOEXEC | O_NONBLOCK) < 0) throw std::runtime_error("pipe2 failed");
+  if (vertex_tokens_) {
+    vertex_tokens_->get();    // fail fast at startup if no credentials exist
+    vertex_tokens_->start();  // background refresher (writer of the shared_mutex)
+  }
   io_thread_ = std::thread([this] { io_loop(); });
   LOG_INFO("server listening on tcp port " << port_ << (tls_ ? " (TLS)" : " (PLAINTEXT)")
            << (cfg_.unix_path.empty() ? "" : " and unix:" + cfg_.unix_path) << "; " << users_.size()
@@ -163,6 +175,7 @@ void Server::wait() {
   else if (listen_fd_ < 0) return;  // never started / already waited
   handshake_pool_.shutdown();
   sched_.shutdown();  // drain queued tasks, join workers
+  if (vertex_tokens_) vertex_tokens_->stop();
   {
     std::lock_guard<std::mutex> lk(conns_mu_);
     for (auto& [fd, c] : conns_) {
@@ -200,6 +213,11 @@ std::string Server::stats_report() const {
      << " busy=" << q1.rejected << " wait p50=" << q1.wait_p50_us / 1000 << "ms | history cache hits=" << hc.hits
      << " misses=" << hc.misses << " evictions=" << hc.evictions << " | bot cache hits=" << bc.hits
      << " misses=" << bc.misses << " | dedup hits=" << dedup_.hits();
+  if (auto* v = dynamic_cast<const VertexClient*>(llm_.get())) {
+    auto st = v->stats();
+    os << " | vertex calls=" << st.calls << " ok=" << st.ok << " retries=" << st.retries << " errors=" << st.errors
+       << " tokens in/out=" << st.prompt_tokens << "/" << st.output_tokens;
+  }
   return os.str();
 }
 
@@ -868,10 +886,24 @@ std::vector<uint8_t> Server::h_ask_bot(Connection& c, Reader& r) {
     if (summarize) {
       // Context isolation: only THIS group's history, newest kept, capped.
       auto hist = g->history.snapshot();
+      // Privacy: the third-party model never sees real usernames (or IPs, ids,
+      // tokens). Senders become stable per-summary pseudonyms: "User A", ...
+      std::unordered_map<std::string, std::string> alias;
+      auto pseudonym = [&alias](const std::string& name) -> const std::string& {
+        if (name == "bot") return name;
+        auto it = alias.find(name);
+        if (it != alias.end()) return it->second;
+        size_t n = alias.size();
+        std::string a = "User ";
+        if (n < 26) a += static_cast<char>('A' + n);
+        else a += std::to_string(n + 1);
+        return alias.emplace(name, a).first->second;
+      };
+      for (auto& m : hist) pseudonym(m.sender_name);  // oldest speaker = User A
       std::vector<std::string> lines;
       size_t used = 0;
       for (auto it = hist.rbegin(); it != hist.rend(); ++it) {
-        std::string line = "[" + hhmm(it->timestamp_ms) + "] " + it->sender_name + ": " + log::sanitize(it->text, 500) + "\n";
+        std::string line = "[" + hhmm(it->timestamp_ms) + "] " + pseudonym(it->sender_name) + ": " + log::sanitize(it->text, 500) + "\n";
         if (used + line.size() > cfg_.summarize_char_budget) break;
         used += line.size();
         lines.push_back(std::move(line));

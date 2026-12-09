@@ -24,7 +24,10 @@ class LlmBackend {
   virtual const char* name() const = 0;
 };
 
-std::unique_ptr<LlmBackend> make_mock_llm(std::chrono::milliseconds min_delay, std::chrono::milliseconds max_delay);
+// timeout > 0 simulates the HTTP client's total timeout: a reply that would
+// take longer throws "timeout" after `timeout` (fault injection, Step 8).
+std::unique_ptr<LlmBackend> make_mock_llm(std::chrono::milliseconds min_delay, std::chrono::milliseconds max_delay,
+                                          std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
 
 // Builds the prompt layout used for every backend: instructions first, then
 // chat history inside an explicit <chat_history> block marked as data.

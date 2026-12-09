@@ -16,6 +16,8 @@ find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+find_package(CURL REQUIRED)
+find_package(nlohmann_json 3.2 REQUIRED)
 
 # Hardening flags (on from day 1 so warnings never pile up).
 add_compile_options(-Wall -Wextra -Wpedantic -fstack-protector-strong)
@@ -45,11 +47,12 @@ add_library(chatcore
   src/audit.cpp
   src/user_store.cpp
   src/llm.cpp
+  src/vertex.cpp
   src/server.cpp
   src/logger.cpp
 )
 target_include_directories(chatcore PUBLIC include)
-target_link_libraries(chatcore PUBLIC Threads::Threads OpenSSL::SSL OpenSSL::Crypto PkgConfig::SODIUM)
+target_link_libraries(chatcore PUBLIC Threads::Threads OpenSSL::SSL OpenSSL::Crypto PkgConfig::SODIUM CURL::libcurl nlohmann_json::nlohmann_json)
 
 # ---- executables ----
 add_executable(echo_server src/echo_server.cpp)
@@ -79,7 +82,7 @@ target_compile_definitions(sched_bench PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # ---- tests ----
 enable_testing()
-foreach(t protocol_test marshal_test security_test cache_test scheduler_test rpc_integration_test)
+foreach(t protocol_test marshal_test security_test cache_test scheduler_test rpc_integration_test vertex_test)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE chatcore)
   target_compile_definitions(${t} PRIVATE SOURCE_DIR="${CMAKE_SOURCE_DIR}" BINARY_DIR="${CMAKE_BINARY_DIR}")
